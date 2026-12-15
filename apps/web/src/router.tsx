@@ -11,6 +11,8 @@ import { GroupsPage } from '@/pages/groups'
 import { GroupDetailPage } from '@/pages/group-detail'
 import { RolesPage } from '@/pages/roles'
 import { RoleDetailPage } from '@/pages/role-detail'
+import { DefaultAclPage } from '@/pages/default-acl'
+import { AuditPage } from '@/pages/audit'
 import { AccessPage } from '@/pages/access'
 
 interface RouterContext {
@@ -62,7 +64,7 @@ const clientDetailRoute = createRoute({
   path: '/clients/$username',
   component: function ClientDetailRoute() {
     const { username } = clientDetailRoute.useParams()
-    return <ClientDetailPage username={username} />
+    return <ClientDetailPage key={username} username={username} />
   },
 })
 
@@ -77,7 +79,7 @@ const groupDetailRoute = createRoute({
   path: '/groups/$groupname',
   component: function GroupDetailRoute() {
     const { groupname } = groupDetailRoute.useParams()
-    return <GroupDetailPage groupname={groupname} />
+    return <GroupDetailPage key={groupname} groupname={groupname} />
   },
 })
 
@@ -92,19 +94,26 @@ const roleDetailRoute = createRoute({
   path: '/roles/$rolename',
   component: function RoleDetailRoute() {
     const { rolename } = roleDetailRoute.useParams()
-    return <RoleDetailPage rolename={rolename} />
+    return <RoleDetailPage key={rolename} rolename={rolename} />
   },
 })
+
+const defaultAclRoute = createRoute({ getParentRoute: () => authRoute, path: '/default-acl', component: DefaultAclPage })
 
 const accessRoute = createRoute({
   getParentRoute: () => authRoute,
   path: '/access',
-  component: AccessPage,
+  validateSearch: (search: Record<string, unknown>): { client?: string } => (typeof search.client === 'string' ? { client: search.client } : {}),
+  component: function AccessRoute() {
+    const { client } = accessRoute.useSearch()
+    return <AccessPage key={client} initialClient={client} />
+  },
 })
 
+const auditRoute = createRoute({ getParentRoute: () => authRoute, path: '/audit', component: AuditPage })
 const routeTree = rootRoute.addChildren([
   loginRoute,
-  authRoute.addChildren([indexRoute, clientsRoute, clientDetailRoute, groupsRoute, groupDetailRoute, rolesRoute, roleDetailRoute, accessRoute]),
+  authRoute.addChildren([indexRoute, clientsRoute, clientDetailRoute, groupsRoute, groupDetailRoute, rolesRoute, roleDetailRoute, defaultAclRoute, accessRoute, auditRoute]),
 ])
 
 export function createAppRouter(queryClient: QueryClient) {

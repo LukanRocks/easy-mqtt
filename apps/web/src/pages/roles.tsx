@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
 import { MoreHorizontal, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import type { Role } from '@easy-mqtt/dynsec'
+import { useRoleUsage, impact } from '@/components/role-usage'
+import type { Role, RoleUsage } from '@easy-mqtt/dynsec'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -14,7 +15,7 @@ import { PageHeader } from '@/components/page-header'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys, rolesQuery } from '@/lib/queries'
 
-function RoleRowActions({ role }: { role: Role }) {
+function RoleRowActions({ role, usage }: { role: Role; usage?: RoleUsage }) {
   const queryClient = useQueryClient()
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -46,11 +47,15 @@ function RoleRowActions({ role }: { role: Role }) {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={`Delete role “${role.rolename}”?`}
+        description={impact(usage)}
         confirmLabel='Delete'
         onConfirm={async () => {
           try {
             await api.roles.remove(role.rolename)
             queryClient.invalidateQueries({ queryKey: queryKeys.roles })
+            queryClient.invalidateQueries({ queryKey: queryKeys.clients })
+            queryClient.invalidateQueries({ queryKey: queryKeys.groups })
+            queryClient.invalidateQueries({ queryKey: ['access'] })
             toast.success('Role deleted')
           } catch (e) {
             toast.error(e instanceof ApiError ? e.message : 'Delete failed')
@@ -62,6 +67,7 @@ function RoleRowActions({ role }: { role: Role }) {
 }
 
 export function RolesPage() {
+  const usage = useRoleUsage()
   const navigate = useNavigate()
   const { data, isLoading } = useQuery(rolesQuery)
 
@@ -86,9 +92,14 @@ export function RolesPage() {
       cell: ({ row }) => <span className='text-muted-foreground tabular-nums'>{row.original.acls?.length ?? 0}</span>,
     },
     {
+      id: 'affected',
+      header: 'Affected clients',
+      cell: ({ row }) => usage.get(row.original.rolename)?.affected.length ?? (usage.failed ? 'Unavailable' : '...'),
+    },
+    {
       id: 'actions',
       header: () => <span className='sr-only'>Actions</span>,
-      cell: ({ row }) => <RoleRowActions role={row.original} />,
+      cell: ({ row }) => <RoleRowActions role={row.original} usage={usage.get(row.original.rolename)} />,
     },
   ]
 

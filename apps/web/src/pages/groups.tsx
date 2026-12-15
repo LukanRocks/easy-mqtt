@@ -52,6 +52,7 @@ function GroupRowActions({ group }: { group: Group }) {
           try {
             await api.groups.remove(group.groupname)
             queryClient.invalidateQueries({ queryKey: queryKeys.groups })
+            queryClient.invalidateQueries({ queryKey: queryKeys.clients })
             toast.success('Group deleted')
           } catch (e) {
             toast.error(e instanceof ApiError ? e.message : 'Delete failed')

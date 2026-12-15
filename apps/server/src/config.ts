@@ -1,3 +1,4 @@
+import type { HistoryConfig } from './history.js'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -36,22 +37,36 @@ export interface Config {
   sessionTtlSeconds: number
   /** Idle time before a pooled broker connection is closed, in ms. */
   connectionIdleMs: number
+  maxConnections: number
+  history?: HistoryConfig
   /** Per-command dynsec timeout in ms. */
   commandTimeoutMs: number
   /** Directory of the built web SPA, or null to disable static serving (dev). */
   webDir: string | null
 }
 
+function positiveInteger(name: string, fallback: number) {
+  const value = Number(process.env[name] ?? fallback)
+  if (!Number.isSafeInteger(value) || value < 1 || value > 2147483647) throw new Error(`Invalid ${name}`)
+  return value
+}
+
 export function loadConfig(): Config {
   return {
+    history: {
+      directory: process.env.ADMIN_DATA_DIR ?? (process.env.DATA_DIR ?? './data') + '/admin',
+      limit: positiveInteger('AUDIT_MAX_ENTRIES', 2000),
+      stdout: process.env.AUDIT_STDOUT === 'true',
+    },
     mqttHost: process.env.MQTT_HOST ?? 'localhost',
     mqttPort: Number(process.env.MQTT_PORT ?? '1883'),
     port: Number(process.env.PORT ?? '80'),
     sessionSecret: resolveSessionSecret(),
     cookieSecure: process.env.COOKIE_SECURE === 'true',
-    sessionTtlSeconds: Number(process.env.SESSION_TTL_SECONDS ?? String(60 * 60 * 8)),
-    connectionIdleMs: Number(process.env.CONNECTION_IDLE_MS ?? String(5 * 60 * 1000)),
-    commandTimeoutMs: Number(process.env.COMMAND_TIMEOUT_MS ?? '5000'),
+    sessionTtlSeconds: positiveInteger('SESSION_TTL_SECONDS', 60 * 60 * 8),
+    connectionIdleMs: positiveInteger('CONNECTION_IDLE_MS', 300000),
+    maxConnections: positiveInteger('MQTT_MAX_CONNECTIONS', 32),
+    commandTimeoutMs: positiveInteger('COMMAND_TIMEOUT_MS', 5000),
     webDir: process.env.WEB_DIR ?? null,
   }
 }

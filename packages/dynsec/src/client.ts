@@ -1,5 +1,6 @@
 import type { MqttClient } from 'mqtt'
-import { DynsecError, DynsecProtocolError, DynsecTimeoutError } from './errors.js'
+import { DynsecConflictError, DynsecError, DynsecProtocolError, DynsecTimeoutError } from './errors.js'
+import { defaultAclsSchema, DEFAULT_ACL_TYPES, type DefaultAcl } from './schemas.js'
 import type { Acl, AclType, Client, Group, ListResponse, Role } from './schemas.js'
 
 const CONTROL_TOPIC = '$CONTROL/dynamic-security/v1'
@@ -42,8 +43,10 @@ export class DynsecClient {
   private readonly mqtt: MqttClient
   private readonly timeoutMs: number
   private readonly pending = new Map<string, Pending>()
+  private disposed = false
   private subscribed = false
   private subscribing?: Promise<void>
+  private cancelSubscription?: () => void
   private readonly onMessage: (topic: string, payload: Buffer) => void
 
   constructor(mqtt: MqttClient, options: DynsecClientOptions = {}) {
@@ -55,6 +58,8 @@ export class DynsecClient {
 
   /** Detach listeners and reject any outstanding calls. */
   dispose(): void {
+    this.disposed = true
+    this.cancelSubscription?.()
     this.mqtt.removeListener('message', this.onMessage)
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer)
@@ -66,20 +71,35 @@ export class DynsecClient {
   private async ensureSubscribed(): Promise<void> {
     if (this.subscribed) return
     if (!this.subscribing) {
-      this.subscribing = this.mqtt
-        .subscribeAsync(RESPONSE_TOPIC)
+      this.subscribing = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new DynsecTimeoutError(this.timeoutMs)), this.timeoutMs)
+        this.cancelSubscription = () => {
+          clearTimeout(timer)
+          reject(new DynsecError('client disposed'))
+        }
+        this.mqtt
+          .subscribeAsync(RESPONSE_TOPIC)
+          .then((grants) => {
+            if (grants?.some((grant) => grant.qos >= 128)) reject(new DynsecError('Subscription refused'))
+            else resolve()
+          }, reject)
+          .finally(() => clearTimeout(timer))
+      })
         .then(() => {
           this.subscribed = true
         })
         .finally(() => {
           this.subscribing = undefined
+          this.cancelSubscription = undefined
         })
     }
     await this.subscribing
   }
 
   private async execute(command: Record<string, unknown>): Promise<DynsecResponse> {
+    if (this.disposed) throw new DynsecError('client disposed')
     await this.ensureSubscribed()
+    if (this.disposed) throw new DynsecError('client disposed')
     const id = crypto.randomUUID()
     const commandName = String(command.command)
     const payload = JSON.stringify({
@@ -96,7 +116,10 @@ export class DynsecClient {
     })
 
     try {
-      await this.mqtt.publishAsync(CONTROL_TOPIC, payload)
+      // Attach the handlers immediately, even when the socket closes during publish.
+      const result = await Promise.race([response, this.mqtt.publishAsync(CONTROL_TOPIC, payload).then(() => response)])
+      if (result.error != null) throw new DynsecError(result.error, result)
+      return result
     } catch (err) {
       const entry = this.pending.get(id)
       if (entry) {
@@ -105,12 +128,6 @@ export class DynsecClient {
       }
       throw err
     }
-
-    const result = await response
-    if (result.error != null) {
-      throw new DynsecError(result.error, result)
-    }
-    return result
   }
 
   private handleMessage(topic: string, payload: Buffer): void {
@@ -141,7 +158,8 @@ export class DynsecClient {
   /** Match a response to a pending call by correlationData, else by command name. */
   private match(response: DynsecResponse): Pending | undefined {
     const id = response.correlationData
-    if (id && this.pending.has(id)) {
+    if (id) {
+      if (!this.pending.has(id)) return undefined
       const entry = this.pending.get(id)!
       this.pending.delete(id)
       return entry
@@ -177,12 +195,14 @@ export class DynsecClient {
   // Default ACL
   // ---------------------------------------------------------------------------
 
-  async getDefaultAclAccess(): Promise<Acl[]> {
+  async getDefaultAclAccess(): Promise<DefaultAcl[]> {
     const r = await this.execute({ command: 'getDefaultACLAccess' })
-    return this.requireData<Acl[]>(r, 'acls')
+    const parsed = defaultAclsSchema.safeParse(r.data?.acls)
+    if (!parsed.success || parsed.data.length !== DEFAULT_ACL_TYPES.length) throw new DynsecProtocolError('Invalid default ACL response', JSON.stringify(r))
+    return parsed.data
   }
 
-  async setDefaultAclAccess(acls: Acl[]): Promise<void> {
+  async setDefaultAclAccess(acls: DefaultAcl[]): Promise<void> {
     await this.execute({ command: 'setDefaultACLAccess', acls })
   }
 
@@ -330,6 +350,31 @@ export class DynsecClient {
 
   async modifyRole(role: Role): Promise<void> {
     await this.execute({ command: 'modifyRole', ...role })
+  }
+
+  /** Read just before writing so edits do not replay a stale UI snapshot. */
+  async editRoleAcl(rolename: string, original: Acl, replacement: Acl): Promise<void> {
+    const { acls = [] } = await this.getRole(rolename)
+    const index = acls.findIndex((a) => a.acltype === original.acltype && a.topic === original.topic)
+    const current = acls[index]
+    if (!current || current.allow !== original.allow || current.priority !== original.priority) {
+      throw new DynsecConflictError('This ACL has changed or was removed. Reload the role and try again.')
+    }
+    if (acls.some((a, i) => i !== index && a.acltype === replacement.acltype && a.topic === replacement.topic)) {
+      throw new DynsecConflictError('An ACL with this type and topic already exists.')
+    }
+    acls[index] = replacement
+    await this.modifyRole({ rolename, acls })
+    const saved = (await this.getRole(rolename)).acls ?? []
+    const byKey = new Map(saved.map((a) => [a.acltype + ':' + a.topic, a]))
+    if (
+      saved.length !== acls.length ||
+      acls.some((a) => {
+        const actual = byKey.get(a.acltype + ':' + a.topic)
+        return !actual || actual.allow !== a.allow || actual.priority !== a.priority
+      })
+    )
+      throw new DynsecConflictError('ACL verification failed. Reload the role before retrying.')
   }
 
   async addRoleAcl(rolename: string, acl: Acl): Promise<void> {

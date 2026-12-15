@@ -5,6 +5,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { Ban, CheckCircle2, MoreHorizontal, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Client } from '@easy-mqtt/dynsec'
+import { EffectiveRoles, useGroupIndex } from '@/components/effective-roles'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -68,6 +69,7 @@ function ClientRowActions({ client }: { client: Client }) {
           try {
             await api.clients.remove(client.username)
             invalidate()
+            queryClient.invalidateQueries({ queryKey: queryKeys.groups })
             toast.success('Client deleted')
           } catch (e) {
             toast.error(e instanceof ApiError ? e.message : 'Delete failed')
@@ -79,6 +81,7 @@ function ClientRowActions({ client }: { client: Client }) {
 }
 
 export function ClientsPage() {
+  const groups = useGroupIndex()
   const navigate = useNavigate()
   const { data, isLoading } = useQuery(clientsQuery)
 
@@ -99,17 +102,8 @@ export function ClientsPage() {
     },
     {
       id: 'roles',
-      header: 'Roles',
-      cell: ({ row }) => (
-        <div className='flex flex-wrap gap-1'>
-          {(row.original.roles ?? []).map((r) => (
-            <Badge key={r.rolename} variant='secondary'>
-              {r.rolename}
-            </Badge>
-          ))}
-          {!row.original.roles?.length && <span className='text-muted-foreground'>—</span>}
-        </div>
-      ),
+      header: 'Effective roles',
+      cell: ({ row }) => <EffectiveRoles client={row.original} groups={groups.data} failed={groups.isError} />,
     },
     {
       id: 'status',

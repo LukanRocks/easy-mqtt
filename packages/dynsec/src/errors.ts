@@ -27,3 +27,5 @@ export class DynsecTimeoutError extends Error {
     this.timeoutMs = timeoutMs
   }
 }
+
+export class DynsecConflictError extends DynsecError {}

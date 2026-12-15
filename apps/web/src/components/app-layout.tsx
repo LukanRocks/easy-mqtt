@@ -1,6 +1,6 @@
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Activity, Boxes, LayoutDashboard, LogOut, Radio, ShieldCheck, Users } from 'lucide-react'
+import { History, Activity, SlidersHorizontal, Boxes, LayoutDashboard, LogOut, Radio, ShieldCheck, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -12,7 +12,9 @@ const NAV = [
   { to: '/clients', label: 'Clients', icon: Users, exact: false },
   { to: '/groups', label: 'Groups', icon: Boxes, exact: false },
   { to: '/roles', label: 'Roles', icon: ShieldCheck, exact: false },
+  { to: '/default-acl', label: 'Default ACLs', icon: SlidersHorizontal, exact: false },
   { to: '/access', label: 'Access', icon: Activity, exact: false },
+  { to: '/audit', label: 'Activity log', icon: History, exact: false },
 ] as const
 
 export function AppLayout({ username }: { username: string }) {
@@ -60,13 +62,11 @@ export function AppLayout({ username }: { username: string }) {
       </aside>
 
       <div className='flex min-w-0 flex-1 flex-col'>
-        <header className='flex h-14 items-center justify-between border-b px-4 md:px-6'>
-          <nav className='flex items-center gap-1 md:hidden'>
+        <header className='flex h-14 items-center justify-between border-b px-1 sm:px-4 md:px-6'>
+          <nav className='flex min-w-0 items-center overflow-x-auto sm:gap-1 md:hidden'>
             {NAV.map(({ to, icon: Icon, label }) => (
-              <Link key={to} to={to} aria-label={label}>
-                <Button variant='ghost' size='icon'>
-                  <Icon className='size-4' />
-                </Button>
+              <Link key={to} to={to} aria-label={label} title={label} className='flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent'>
+                <Icon className='size-4' />
               </Link>
             ))}
           </nav>
