@@ -3,7 +3,7 @@
 **/.turbo
 **/*.tsbuildinfo
 **/.vite
-data/
+**/data/
 .git
 .env
 .env.local

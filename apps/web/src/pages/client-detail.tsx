@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useDescription } from '@/lib/use-description'
+import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Ban, CheckCircle2, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Ban, CheckCircle2, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { EffectiveRoles, useGroupIndex } from '@/components/effective-roles'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -20,33 +22,53 @@ function fail(e: unknown, fallback: string) {
 }
 
 export function ClientDetailPage({ username }: { username: string }) {
+  const groups = useGroupIndex()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: client, isLoading, isError } = useQuery(clientQuery(username))
   const roles = useQuery(rolesQuery)
 
-  const [textdescription, setTextdescription] = useState('')
+  const { textdescription, setTextdescription, originalDescription, resetDescription } = useDescription(client?.textdescription)
   const [password, setPassword] = useState('')
+  const [groupToAdd, setGroupToAdd] = useState('')
+  const memberships = new Set(client?.groups?.map((g) => g.groupname))
+  const availableGroups = [...(groups.data?.keys() ?? [])].filter((name) => !memberships.has(name))
+  const addGroup = useMutation({
+    mutationFn: (groupname: string) => api.groups.addClient(groupname, username),
+    onSuccess: async () => {
+      setGroupToAdd('')
+      await Promise.all([queryClient.invalidateQueries({ queryKey: queryKeys.clients }), queryClient.invalidateQueries({ queryKey: queryKeys.groups })])
+      toast.success('Client added to group')
+    },
+    onError: (e) => fail(e, 'Failed to add client to group'),
+  })
   const [roleToAdd, setRoleToAdd] = useState('')
 
-  useEffect(() => {
-    if (client) {
-      setTextdescription(client.textdescription ?? '')
-    }
-  }, [client])
-
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: queryKeys.client(username) })
     queryClient.invalidateQueries({ queryKey: queryKeys.clients })
   }
 
   const saveDetails = useMutation({
-    mutationFn: () => api.clients.update(username, { textdescription }),
+    mutationFn: () => api.clients.update(username, { textdescription, original: { textdescription: originalDescription } }),
     onSuccess: () => {
+      queryClient.setQueryData(clientQuery(username).queryKey, (old) => (old ? { ...old, textdescription } : old))
+      resetDescription()
       refresh()
       toast.success('Details saved')
     },
-    onError: (e) => fail(e, 'Save failed'),
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 409)
+        toast.error(e.message, {
+          action: {
+            label: 'Reload',
+            onClick: () => {
+              resetDescription()
+              refresh()
+            },
+          },
+        })
+      else fail(e, 'Save failed')
+    },
   })
 
   const changePassword = useMutation({
@@ -135,6 +157,8 @@ export function ClientDetailPage({ username }: { username: string }) {
               onConfirm={async () => {
                 try {
                   await api.clients.remove(username)
+                  queryClient.invalidateQueries({ queryKey: queryKeys.clients })
+                  queryClient.invalidateQueries({ queryKey: queryKeys.groups })
                   toast.success('Client deleted')
                   navigate({ to: '/clients' })
                 } catch (e) {
@@ -157,7 +181,7 @@ export function ClientDetailPage({ username }: { username: string }) {
             <CardContent className='space-y-4'>
               <div className='space-y-2'>
                 <Label htmlFor='desc'>Description</Label>
-                <Input id='desc' value={textdescription} onChange={(e) => setTextdescription(e.target.value)} />
+                <Input id='desc' disabled={saveDetails.isPending} value={textdescription} onChange={(e) => setTextdescription(e.target.value)} />
               </div>
               <Button onClick={() => saveDetails.mutate()} disabled={saveDetails.isPending}>
                 {saveDetails.isPending ? 'Saving…' : 'Save details'}
@@ -182,24 +206,19 @@ export function ClientDetailPage({ username }: { username: string }) {
 
           <Card className='md:col-span-2'>
             <CardHeader>
-              <CardTitle className='text-base'>Roles</CardTitle>
+              <div className='flex items-center justify-between gap-2'>
+                <CardTitle className='text-base'>Effective roles</CardTitle>
+                <Button variant='outline' size='sm' onClick={() => navigate({ to: '/access', search: { client: username } })}>
+                  Check access
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className='space-y-4'>
-              <div className='flex flex-wrap gap-2'>
-                {(client?.roles ?? []).map((r) => (
-                  <Badge key={r.rolename} variant='secondary' className='gap-1 pr-1'>
-                    {r.rolename}
-                    <button type='button' className='rounded-sm p-0.5 hover:bg-background/50' onClick={() => removeRole.mutate(r.rolename)} aria-label={`Remove ${r.rolename}`}>
-                      <X className='size-3' />
-                    </button>
-                  </Badge>
-                ))}
-                {!client?.roles?.length && <span className='text-sm text-muted-foreground'>No roles assigned.</span>}
-              </div>
+              {client && <EffectiveRoles client={client} groups={groups.data} failed={groups.isError} onRemove={(name) => removeRole.mutate(name)} />}
               <div className='flex items-center gap-2'>
                 <Select value={roleToAdd} onValueChange={setRoleToAdd}>
                   <SelectTrigger className='max-w-xs'>
-                    <SelectValue placeholder='Add a role…' />
+                    <SelectValue placeholder='Select a direct role' />
                   </SelectTrigger>
                   <SelectContent>
                     {availableRoles.map((r) => (
@@ -216,20 +235,48 @@ export function ClientDetailPage({ username }: { username: string }) {
             </CardContent>
           </Card>
 
-          {!!client?.groups?.length && (
-            <Card className='md:col-span-2'>
-              <CardHeader>
-                <CardTitle className='text-base'>Groups</CardTitle>
-              </CardHeader>
-              <CardContent className='flex flex-wrap gap-2'>
-                {client.groups.map((g) => (
-                  <Badge key={g.groupname} variant='outline'>
-                    {g.groupname}
+          <Card className='md:col-span-2'>
+            <CardHeader>
+              <CardTitle className='text-base'>Groups</CardTitle>
+            </CardHeader>
+            <CardContent className='space-y-4'>
+              <div className='flex flex-wrap gap-2'>
+                {[...memberships].map((name) => (
+                  <Badge key={name} variant='outline'>
+                    {name}
                   </Badge>
                 ))}
-              </CardContent>
-            </Card>
-          )}
+                {!memberships.size && <span className='text-sm text-muted-foreground'>No group memberships.</span>}
+              </div>
+              {groups.isError ? (
+                <Button variant='outline' onClick={() => groups.refetch()}>
+                  Retry loading groups
+                </Button>
+              ) : groups.isLoading ? (
+                <Skeleton className='h-9 w-48' />
+              ) : availableGroups.length ? (
+                <div className='flex items-center gap-2'>
+                  <Select value={availableGroups.includes(groupToAdd) ? groupToAdd : ''} onValueChange={setGroupToAdd} disabled={addGroup.isPending}>
+                    <SelectTrigger aria-label='Group' className='max-w-xs'>
+                      <SelectValue placeholder='Select a group' />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {availableGroups.map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button variant='outline' disabled={!availableGroups.includes(groupToAdd) || addGroup.isPending} onClick={() => addGroup.mutate(groupToAdd)}>
+                    Add to group
+                  </Button>
+                </div>
+              ) : (
+                <p className='text-sm text-muted-foreground'>No other groups available.</p>
+              )}
+            </CardContent>
+          </Card>
         </div>
       )}
     </>

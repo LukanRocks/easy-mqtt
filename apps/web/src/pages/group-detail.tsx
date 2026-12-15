@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useDescription } from '@/lib/use-description'
+import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Trash2, X } from 'lucide-react'
@@ -26,28 +27,35 @@ export function GroupDetailPage({ groupname }: { groupname: string }) {
   const roles = useQuery(rolesQuery)
   const clients = useQuery(clientsQuery)
 
-  const [textdescription, setTextdescription] = useState('')
+  const { textdescription, setTextdescription, originalDescription, resetDescription } = useDescription(group?.textdescription)
   const [roleToAdd, setRoleToAdd] = useState('')
   const [clientToAdd, setClientToAdd] = useState('')
 
-  useEffect(() => {
-    if (group) {
-      setTextdescription(group.textdescription ?? '')
-    }
-  }, [group])
-
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: queryKeys.group(groupname) })
     queryClient.invalidateQueries({ queryKey: queryKeys.groups })
   }
 
   const saveDetails = useMutation({
-    mutationFn: () => api.groups.update(groupname, { textdescription }),
+    mutationFn: () => api.groups.update(groupname, { textdescription, original: { textdescription: originalDescription } }),
     onSuccess: () => {
+      queryClient.setQueryData(groupQuery(groupname).queryKey, (old) => (old ? { ...old, textdescription } : old))
+      resetDescription()
       refresh()
       toast.success('Details saved')
     },
-    onError: (e) => fail(e, 'Save failed'),
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 409)
+        toast.error(e.message, {
+          action: {
+            label: 'Reload',
+            onClick: () => {
+              resetDescription()
+              refresh()
+            },
+          },
+        })
+      else fail(e, 'Save failed')
+    },
   })
 
   const addRole = useMutation({
@@ -127,6 +135,8 @@ export function GroupDetailPage({ groupname }: { groupname: string }) {
             onConfirm={async () => {
               try {
                 await api.groups.remove(groupname)
+                queryClient.invalidateQueries({ queryKey: queryKeys.groups })
+                queryClient.invalidateQueries({ queryKey: queryKeys.clients })
                 toast.success('Group deleted')
                 navigate({ to: '/groups' })
               } catch (e) {
@@ -148,7 +158,7 @@ export function GroupDetailPage({ groupname }: { groupname: string }) {
             <CardContent className='space-y-4'>
               <div className='space-y-2'>
                 <Label htmlFor='desc'>Description</Label>
-                <Input id='desc' value={textdescription} onChange={(e) => setTextdescription(e.target.value)} />
+                <Input id='desc' disabled={saveDetails.isPending} value={textdescription} onChange={(e) => setTextdescription(e.target.value)} />
               </div>
               <Button onClick={() => saveDetails.mutate()} disabled={saveDetails.isPending}>
                 {saveDetails.isPending ? 'Saving…' : 'Save details'}

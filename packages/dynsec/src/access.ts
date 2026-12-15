@@ -7,6 +7,7 @@ import type { AclType, Role } from './schemas.js'
  * Ported from the reference implementation's Access page matcher.
  */
 export function topicMatches(topic: string, filter: string): boolean {
+  if (topic.startsWith('$') !== filter.startsWith('$')) return false
   const topicParts = topic.split('/')
   const filterParts = filter.split('/')
 
@@ -44,7 +45,7 @@ export function resolveAccess(topic: string, roles: Role[]): RoleAccess[] {
     const access: AclType[] = []
     const acls = (role.acls ?? []).filter((acl) => acl.allow).sort((a, b) => (a.priority ?? -1) - (b.priority ?? -1))
     for (const acl of acls) {
-      if (topicMatches(topic, acl.topic)) {
+      if (!access.includes(acl.acltype) && (acl.acltype.endsWith('Literal') ? topic === acl.topic : topicMatches(topic, acl.topic))) {
         access.push(acl.acltype)
       }
     }

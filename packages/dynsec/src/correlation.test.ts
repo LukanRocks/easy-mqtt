@@ -17,7 +17,7 @@ class FakeMqtt extends EventEmitter {
   async publishAsync(_topic: string, payload: string): Promise<void> {
     const { commands } = JSON.parse(payload)
     for (const c of commands) {
-      this.published.push({ command: c.command, correlationData: c.correlationData })
+      this.published.push(c)
     }
   }
 
@@ -104,4 +104,92 @@ describe('DynsecClient correlation', () => {
     fake.respond([{ command: 'getAnonymousGroup', data: { group: { groupname: 'anon' } } }])
     await expect(p).resolves.toBe('anon')
   })
+})
+
+describe('ACL administration', () => {
+  const original = { acltype: 'subscribePattern', topic: 'sensor/#', priority: 0, allow: false } as const
+  const other = { ...original, topic: 'devices/#' }
+  it('edits the latest list in one write and preserves other ACLs and priority zero', async () => {
+    const { fake, client } = makeClient()
+    const replacement = { ...original, topic: 'sensors/#', allow: true }
+    const request = client.editRoleAcl('test', original, replacement)
+    await waitForPublished(fake, 1)
+    fake.respond([{ ...fake.published[0], data: { role: { rolename: 'test', acls: [other, original] } } }])
+    await waitForPublished(fake, 2)
+    expect(fake.published[1]).toMatchObject({ command: 'modifyRole', rolename: 'test', acls: [other, replacement] })
+    fake.respond([fake.published[1]])
+    await waitForPublished(fake, 3)
+    fake.respond([{ ...fake.published[2], data: { role: { rolename: 'test', acls: [replacement, other] } } }])
+    await request
+  })
+  it.each([
+    { name: 'removed', acls: [] },
+    { name: 'changed', acls: [{ ...original, allow: true }] },
+    { name: 'duplicate', acls: [original, other] },
+  ])('does not write a $name ACL', async ({ acls }) => {
+    const { fake, client } = makeClient()
+    const request = client.editRoleAcl('test', original, other)
+    await waitForPublished(fake, 1)
+    fake.respond([{ ...fake.published[0], data: { role: { rolename: 'test', acls } } }])
+    await expect(request).rejects.toThrow(/changed|already exists/)
+    expect(fake.published).toHaveLength(1)
+  })
+  it('reads all defaults and sends a topic-free partial update', async () => {
+    const { fake, client } = makeClient()
+    const acls = ['publishClientSend', 'publishClientReceive', 'subscribe', 'unsubscribe'].map((acltype) => ({ acltype, allow: false }))
+    const read = client.getDefaultAclAccess()
+    await waitForPublished(fake, 1)
+    fake.respond([{ ...fake.published[0], data: { acls } }])
+    await expect(read).resolves.toEqual(acls)
+    const changes = [{ acltype: 'subscribe' as const, allow: true }]
+    const write = client.setDefaultAclAccess(changes)
+    await waitForPublished(fake, 2)
+    expect(fake.published[1]).toMatchObject({ command: 'setDefaultACLAccess', acls: changes })
+    fake.respond([fake.published[1]])
+    await write
+  })
+  it('rejects incomplete defaults', async () => {
+    const { fake, client } = makeClient()
+    const read = client.getDefaultAclAccess()
+    await waitForPublished(fake, 1)
+    fake.respond([{ ...fake.published[0], data: { acls: [] } }])
+    await expect(read).rejects.toThrow(/Invalid default/)
+  })
+  it('ignores another correlated response to the same command', async () => {
+    const { fake, client } = makeClient()
+    const result = client.getRole('test')
+    await waitForPublished(fake, 1)
+    fake.respond([
+      { command: 'getRole', correlationData: 'unrelated', data: { role: { rolename: 'other' } } },
+      { ...fake.published[0], data: { role: { rolename: 'test' } } },
+    ])
+    expect((await result).rolename).toBe('test')
+  })
+})
+
+it('rejects outstanding work while subscribing or publishing on a closed connection', async () => {
+  const { fake, client } = makeClient()
+  fake.subscribeAsync = () => new Promise(() => {})
+  const first = client.getRole('first')
+  client.dispose()
+  await expect(first).rejects.toThrow('disposed')
+  const second = makeClient()
+  second.fake.publishAsync = async () => {
+    second.client.dispose()
+    await new Promise(() => {})
+  }
+  await expect(second.client.getRole('second')).rejects.toThrow('disposed')
+})
+it('reports a conflict if an acknowledged ACL edit did not persist', async () => {
+  const { fake, client } = makeClient()
+  const original = { acltype: 'subscribeLiteral', topic: 'sensors/#', allow: true, priority: 0 } as const
+  const edit = client.editRoleAcl('test', original, { ...original, allow: false })
+  const data = { role: { rolename: 'test', acls: [original] } }
+  await waitForPublished(fake, 1)
+  fake.respond([{ ...fake.published[0], data }])
+  await waitForPublished(fake, 2)
+  fake.respond([fake.published[1]])
+  await waitForPublished(fake, 3)
+  fake.respond([{ ...fake.published[2], data }])
+  await expect(edit).rejects.toThrow(/verification failed/)
 })
